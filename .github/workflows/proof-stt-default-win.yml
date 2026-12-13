@@ -1,0 +1,54 @@
+# TEMPORARY Windows live proof (never merges): default STT = Local Whisper, CPU when CUDA is absent.
+name: proof-stt-default-win
+on:
+  push:
+    branches: ['proof/stt-default-win']
+permissions:
+  contents: read
+jobs:
+  leg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: base, branch: main, sha: dac2b3001fa61f55afb38b13b37ee6820794d58a }
+          - { leg: head, branch: 'proof/stt-default-head', sha: d6a56d4fd1cc4d6e6f055b4f3c7cea0c8b8f9cf2 }
+    name: ${{ matrix.leg }}
+    runs-on: windows-latest-32-core
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with: { persist-credentials: false }
+      - name: Real install.ps1 (no desktop)
+        shell: powershell
+        timeout-minutes: 60
+        env: { LEG_BRANCH: '${{ matrix.branch }}', LEG_SHA: '${{ matrix.sha }}' }
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'leg'; New-Item -ItemType Directory -Force $work | Out-Null; Set-Location $work
+          $ps1 = Join-Path $work 'install.ps1'
+          Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/NousResearch/hermes-agent/$env:LEG_SHA/scripts/install.ps1" -OutFile $ps1
+          $null = New-Item -ItemType File -Force (Join-Path $work 'empty.txt')
+          $instArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ps1,'-Branch',$env:LEG_BRANCH,'-Commit',$env:LEG_SHA,'-NonInteractive','-SkipSetup','-SkipBrowser','-SkipComputerUse')
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $instArgs `
+               -RedirectStandardOutput (Join-Path $work 'install.out.log') -RedirectStandardError (Join-Path $work 'install.err.log') `
+               -RedirectStandardInput (Join-Path $work 'empty.txt') -NoNewWindow -PassThru -Wait
+          Write-Output "RESULT {`"leg`":`"${{ matrix.leg }}`",`"install_exit`":$($p.ExitCode)}"
+          Get-Content (Join-Path $work 'install.out.log') -Tail 25
+          exit 0
+      - name: Transcribe via the default provider
+        shell: powershell
+        timeout-minutes: 50
+        run: |
+          $o = Join-Path $env:RUNNER_TEMP 'leg\outer.log'
+          $p = Start-Process -FilePath python -ArgumentList @('.github\proof\stt_outer.py','${{ matrix.leg }}') `
+               -RedirectStandardOutput $o -RedirectStandardError "$o.err" -NoNewWindow -PassThru -Wait
+          Get-Content $o
+          Get-Content "$o.err" -Tail 20
+          exit 0
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-stt-${{ matrix.leg }}
+          path: ${{ runner.temp }}/leg/*.log*
+          retention-days: 7
